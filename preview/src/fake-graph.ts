@@ -90,7 +90,7 @@ export class FakeGraph {
 		// /me/todo/lists/{list}/tasks/{task}/{collection}/{item}
 		const [, , , listId, , taskId, collection, itemId] = parts;
 
-		if (!listId) {
+		if (!listId || listId === "delta") {
 			if (method === "POST") return this.createList(String(input.displayName));
 			return this.lists.map((entry) => entry.list);
 		}
