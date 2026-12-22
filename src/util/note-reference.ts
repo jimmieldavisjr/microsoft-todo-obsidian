@@ -1,5 +1,5 @@
 import { Notice, TFile, type App } from "obsidian";
-import type { LinkedResource, LinkedResourceInput } from "../types/microsoft-todo";
+import type { LinkedResource, LinkedResourceInput, TodoTask } from "../types/microsoft-todo";
 
 /**
  * Precedes the note reference appended to a task's notes. Shared by the builder
@@ -103,4 +103,17 @@ export function resolveNote(app: App, path: string): TFile | null {
 	const withExtension = app.vault.getAbstractFileByPath(`${path}.md`);
 	if (withExtension instanceof TFile) return withExtension;
 	return app.metadataCache.getFirstLinkpathDest(path, "");
+}
+
+/** Every note a task points at: its linked resources, plus the "Obsidian note:" line in its notes. */
+export function taskNotePaths(task: Pick<TodoTask, "linkedResources" | "body">): string[] {
+	const paths = (task.linkedResources ?? []).map(linkedNotePath).filter((path): path is string => path !== null);
+	const fromBody = findSourceNotePath(task.body?.content);
+	if (fromBody) paths.push(fromBody);
+	return paths;
+}
+
+/** Compares vault paths the way links do: no leading slash, no `.md`. */
+export function normaliseNotePath(path: string): string {
+	return path.replace(/^\/+/, "").replace(/\.md$/i, "");
 }

@@ -14,3 +14,10 @@ export async function requestUrl(request: RequestUrlParam): Promise<RequestUrlRe
 	const text = body === undefined ? "" : JSON.stringify(body);
 	return { status, text, json: body, headers: {}, arrayBuffer: new ArrayBuffer(0) };
 }
+
+// Imported (but not exercised) by modules under test, e.g. util/note-reference.
+export class Notice {
+	constructor(_message?: unknown) {}
+}
+
+export class TFile {}

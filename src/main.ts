@@ -30,6 +30,8 @@ import type { ViewPlacement } from "./components/PluginContext";
 import { AddTaskModal } from "./views/AddTaskModal";
 import { describeError, toAppError } from "./errors";
 import { createTodoTaskMarkdownLink, showTaskCreatedNotice } from "./util/task-links";
+import { QueryBlock } from "./query/QueryBlock";
+import { parseQuery } from "./query/query";
 import { buildNoteLinkedResource, buildNoteReference, linkedNotePath } from "./util/note-reference";
 import type { ListAppearance } from "./util/appearance";
 import type { CreateTaskInput, ListSelection, TaskWithList } from "./types/microsoft-todo";
@@ -94,6 +96,9 @@ export default class MicrosoftTodoPlugin extends Plugin {
 				if (leaf?.view instanceof MarkdownView) this.lastMarkdownLeaf = leaf;
 			})
 		);
+		this.registerMarkdownCodeBlockProcessor("mstodo", (source, el, ctx) => {
+			ctx.addChild(new QueryBlock(el, this.taskService, parseQuery(source), ctx.sourcePath));
+		});
 
 		this.app.workspace.onLayoutReady(() => {
 			if (this.settings.openOnStartup) void this.activateView({ focus: false });
