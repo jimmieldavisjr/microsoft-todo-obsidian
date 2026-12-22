@@ -23,7 +23,8 @@ export class QueryBlock extends MarkdownRenderChild {
 		containerEl: HTMLElement,
 		private readonly service: TaskService,
 		private readonly parsed: ParsedQuery,
-		private readonly notePath: string
+		private readonly notePath: string,
+		private readonly getNoteTaskIds: () => string[] = () => []
 	) {
 		super(containerEl);
 	}
@@ -97,7 +98,7 @@ export class QueryBlock extends MarkdownRenderChild {
 
 	/** The query's matches, plus anything ticked here that no longer matches. */
 	private collectRows(state: TodoState): TaskWithList[] {
-		const rows = runQuery(state.allTasks, this.parsed.spec, { notePath: this.notePath });
+		const rows = runQuery(state.allTasks, this.parsed.spec, { notePath: this.notePath, noteTaskIds: this.getNoteTaskIds() });
 		if (this.touched.size === 0) return rows;
 
 		const shown = new Set(rows.map((task) => task.id));

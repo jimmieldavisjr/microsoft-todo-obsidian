@@ -2210,3 +2210,28 @@
 .mstd-query .mstd-q-error {
 	color: var(--text-error);
 }
+
+/* ------------------------------------------- mstodo property (frontmatter) */
+
+/* Task IDs are long and meaningless to read; keep each pill short. */
+.metadata-property[data-property-key="mstodo"] .multi-select-pill-content {
+	max-width: 10ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.metadata-property[data-property-key="mstodo"] .mstd-property-open {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--size-2-2);
+	margin-left: var(--size-4-2);
+	padding: var(--size-2-1) var(--size-4-2);
+	font-size: var(--font-ui-smaller);
+	cursor: pointer;
+}
+
+.metadata-property[data-property-key="mstodo"] .mstd-property-open svg {
+	width: var(--icon-xs);
+	height: var(--icon-xs);
+}

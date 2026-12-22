@@ -51,6 +51,8 @@ export interface ParsedQuery {
 export interface QueryContext {
 	/** Vault path of the note the block sits in. */
 	notePath: string;
+	/** Task IDs recorded in this note's `mstodo` property, so `linked: this` works without a link on the task. */
+	noteTaskIds?: string[];
 	/** Defaults to now; injectable for tests. */
 	today?: Date;
 }
@@ -287,6 +289,7 @@ function matchesLinked(task: TaskWithList, linked: string, context: QueryContext
 	const keyword = linked.toLowerCase();
 	if (keyword === "any") return paths.length > 0;
 	if (keyword === "none") return paths.length === 0;
+	if (linked === "this" && (context.noteTaskIds ?? []).includes(task.id)) return true;
 	const wanted = normaliseNotePath(linked === "this" ? context.notePath : linked);
 	return paths.some((path) => normaliseNotePath(path) === wanted);
 }
