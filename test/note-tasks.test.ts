@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NOTE_TASKS_KEY, addTaskId, readTaskIds, tasksForNote } from "../src/util/note-tasks";
+import { NOTE_TASKS_KEY, addTaskId, hasLoadedTask, readTaskIds, tasksForNote } from "../src/util/note-tasks";
 import { parseQuery, runQuery } from "../src/query/query";
 import type { TaskWithList } from "../src/types/microsoft-todo";
 
@@ -82,4 +82,13 @@ test("recorded IDs do not affect linked: none, or a named note", () => {
 	assert.equal(none.length, 1);
 	const named = runQuery(tasks, parseQuery("linked: Other").spec, { notePath: NOTE, noteTaskIds: ["recorded"] });
 	assert.equal(named.length, 0);
+});
+
+test("hasLoadedTask is true only when a recorded ID belongs to a loaded task", () => {
+	const all = [task("real")];
+
+	assert.equal(hasLoadedTask(all, ["real"]), true);
+	assert.equal(hasLoadedTask(all, ["any text", "real"]), true);
+	assert.equal(hasLoadedTask(all, ["any text"]), false);
+	assert.equal(hasLoadedTask(all, []), false);
 });

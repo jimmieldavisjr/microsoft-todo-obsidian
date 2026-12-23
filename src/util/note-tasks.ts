@@ -40,3 +40,8 @@ export function tasksForNote(allTasks: TaskWithList[], notePath: string, recorde
 			(recordedIds.includes(task.id) || taskNotePaths(task).some((path) => normaliseNotePath(path) === wanted))
 	);
 }
+
+/** Whether any recorded ID is a real task the plugin has loaded, rather than stray text. */
+export function hasLoadedTask(allTasks: TaskWithList[], recordedIds: string[]): boolean {
+	return allTasks.some((task) => recordedIds.includes(task.id));
+}

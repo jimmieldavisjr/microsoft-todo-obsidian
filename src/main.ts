@@ -31,7 +31,7 @@ import type { ViewPlacement } from "./components/PluginContext";
 import { AddTaskModal, type AddTaskValues } from "./views/AddTaskModal";
 import { describeError, toAppError } from "./errors";
 import { createTodoTaskMarkdownLink, linkTitleInSelection, showTaskCreatedNotice } from "./util/task-links";
-import { NOTE_TASKS_KEY, addTaskId, readTaskIds, tasksForNote } from "./util/note-tasks";
+import { NOTE_TASKS_KEY, addTaskId, hasLoadedTask, readTaskIds, tasksForNote } from "./util/note-tasks";
 import { TaskPickerModal, type PickableTask } from "./views/TaskPickerModal";
 import { buildNoteLinkedResource, buildNoteReference, linkedNotePath } from "./util/note-reference";
 import { QueryBlock } from "./query/QueryBlock";
@@ -527,9 +527,10 @@ export default class MicrosoftTodoPlugin extends Plugin {
 		let frame: number | null = null;
 		const scan = (): void => {
 			frame = null;
-			document
-				.querySelectorAll<HTMLElement>(`.metadata-property[data-property-key="${NOTE_TASKS_KEY}"]`)
-				.forEach((row) => this.addPropertyButton(row));
+			const rows = document.querySelectorAll<HTMLElement>(`.metadata-property[data-property-key="${NOTE_TASKS_KEY}"]`);
+			// The button needs tasks, which otherwise load only with the To Do view.
+			if (rows.length > 0) this.taskService.ensureLoaded();
+			rows.forEach((row) => this.addPropertyButton(row));
 		};
 		const schedule = (): void => {
 			if (frame === null) frame = requestAnimationFrame(scan);
@@ -540,6 +541,8 @@ export default class MicrosoftTodoPlugin extends Plugin {
 			observer.observe(document.body, { childList: true, subtree: true });
 			schedule();
 		});
+		// Re-check once tasks arrive: the button depends on them.
+		this.register(this.taskService.subscribe(schedule));
 		this.register(() => {
 			observer.disconnect();
 			if (frame !== null) cancelAnimationFrame(frame);
@@ -548,7 +551,18 @@ export default class MicrosoftTodoPlugin extends Plugin {
 
 	private addPropertyButton(row: HTMLElement): void {
 		const holder = row.querySelector<HTMLElement>(".metadata-property-value");
-		if (!holder || holder.querySelector(".mstd-property-open")) return;
+		if (!holder) return;
+
+		// Only when the property names a real task: empty or any other text has nothing to open.
+		const file = this.noteContaining(row);
+		const recorded = file ? readTaskIds(this.app.metadataCache.getFileCache(file)?.frontmatter?.[NOTE_TASKS_KEY]) : [];
+		const hasTask = hasLoadedTask(this.taskService.getState().allTasks, recorded);
+		const existing = holder.querySelector<HTMLElement>(".mstd-property-open");
+		if (existing) {
+			existing.toggle(hasTask);
+			return;
+		}
+		if (!hasTask) return;
 
 		const button = holder.createEl("button", {
 			cls: "mstd-property-open",
@@ -560,12 +574,18 @@ export default class MicrosoftTodoPlugin extends Plugin {
 			event.preventDefault();
 			event.stopPropagation();
 			// Resolved at click time: the pane may have shown another note since.
-			const view = this.app.workspace
-				.getLeavesOfType("markdown")
-				.map((leaf) => leaf.view)
-				.find((candidate): candidate is MarkdownView => candidate instanceof MarkdownView && candidate.containerEl.contains(button));
-			if (view?.file) this.openLinkedTask(view.file);
+			const file = this.noteContaining(button);
+			if (file) this.openLinkedTask(file);
 		});
+	}
+
+	/** The note whose view holds `el` (e.g. a Properties row). */
+	private noteContaining(el: HTMLElement): TFile | null {
+		const view = this.app.workspace
+			.getLeavesOfType("markdown")
+			.map((leaf) => leaf.view)
+			.find((candidate): candidate is MarkdownView => candidate instanceof MarkdownView && candidate.containerEl.contains(el));
+		return view?.file ?? null;
 	}
 
 	/** Task IDs the note records, and every loaded task connected to it either way round. */
