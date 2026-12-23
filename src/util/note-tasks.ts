@@ -1,5 +1,5 @@
 import { normaliseNotePath, taskNotePaths } from "./note-reference";
-import type { TaskWithList } from "../types/microsoft-todo";
+import type { TaskWithList, TodoTaskList } from "../types/microsoft-todo";
 
 /**
  * A note records the To Do tasks made from it in a `mstodo` property:
@@ -44,4 +44,24 @@ export function tasksForNote(allTasks: TaskWithList[], notePath: string, recorde
 /** Whether any recorded ID is a real task the plugin has loaded, rather than stray text. */
 export function hasLoadedTask(allTasks: TaskWithList[], recordedIds: string[]): boolean {
 	return allTasks.some((task) => recordedIds.includes(task.id));
+}
+
+const isOpenTodoTask = (task: TaskWithList): boolean => task.source === "todo" && task.status !== "completed";
+
+/** Lists offered when linking a task to a note, with their open task counts. Flagged email isn't a place to link from. */
+export function linkableLists(lists: TodoTaskList[], allTasks: TaskWithList[]): Array<{ list: TodoTaskList; openCount: number }> {
+	return lists
+		.filter((list) => list.wellknownListName !== "flaggedEmails")
+		.map((list) => ({ list, openCount: allTasks.filter((task) => task.listId === list.id && isOpenTodoTask(task)).length }));
+}
+
+/** A list's open tasks that the note doesn't already record. */
+export function linkableTasks(allTasks: TaskWithList[], listId: string, recordedIds: string[]): TaskWithList[] {
+	return allTasks.filter((task) => task.listId === listId && isOpenTodoTask(task) && !recordedIds.includes(task.id));
+}
+
+/** How a recorded task ID reads on the `mstodo` property: "List › Title", or null if the task isn't loaded. */
+export function linkedTaskLabel(allTasks: TaskWithList[], taskId: string): string | null {
+	const task = allTasks.find((candidate) => candidate.id === taskId);
+	return task ? `${task.listName} › ${task.title}` : null;
 }

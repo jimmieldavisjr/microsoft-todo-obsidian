@@ -2221,6 +2221,11 @@
 	white-space: nowrap;
 }
 
+/* Once named ("List › Title"), give the pill room to be read. */
+.metadata-property[data-property-key="mstodo"] .multi-select-pill-content.mstd-pill-labelled {
+	max-width: 32ch;
+}
+
 .metadata-property[data-property-key="mstodo"] .mstd-property-open {
 	display: inline-flex;
 	align-items: center;
@@ -2234,4 +2239,11 @@
 .metadata-property[data-property-key="mstodo"] .mstd-property-open svg {
 	width: var(--icon-xs);
 	height: var(--icon-xs);
+}
+
+/* ------------------------------------- mstodo autocomplete (source mode) */
+
+.suggestion-item .mstd-suggest-note {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
 }

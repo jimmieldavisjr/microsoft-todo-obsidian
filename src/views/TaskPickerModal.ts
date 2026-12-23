@@ -11,10 +11,11 @@ export class TaskPickerModal extends FuzzySuggestModal<PickableTask> {
 	constructor(
 		app: App,
 		private readonly tasks: PickableTask[],
-		private readonly onChoose: (task: PickableTask) => void
+		private readonly onChoose: (task: PickableTask) => void,
+		placeholder = "Open which task in Microsoft To Do?"
 	) {
 		super(app);
-		this.setPlaceholder("Open which task in Microsoft To Do?");
+		this.setPlaceholder(placeholder);
 	}
 
 	getItems(): PickableTask[] {

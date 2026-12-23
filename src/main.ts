@@ -31,7 +31,10 @@ import type { ViewPlacement } from "./components/PluginContext";
 import { AddTaskModal, type AddTaskValues } from "./views/AddTaskModal";
 import { describeError, toAppError } from "./errors";
 import { createTodoTaskMarkdownLink, linkTitleInSelection, showTaskCreatedNotice } from "./util/task-links";
-import { NOTE_TASKS_KEY, addTaskId, hasLoadedTask, readTaskIds, tasksForNote } from "./util/note-tasks";
+import { NOTE_TASKS_KEY, addTaskId, hasLoadedTask, linkableLists, linkableTasks, linkedTaskLabel, readTaskIds, tasksForNote } from "./util/note-tasks";
+import { ListPickerModal } from "./views/ListPickerModal";
+import { TaskIdSuggest } from "./views/TaskIdSuggest";
+import { PropertyTaskSuggest } from "./views/PropertyTaskSuggest";
 import { TaskPickerModal, type PickableTask } from "./views/TaskPickerModal";
 import { buildNoteLinkedResource, buildNoteReference, linkedNotePath } from "./util/note-reference";
 import { QueryBlock } from "./query/QueryBlock";
@@ -122,6 +125,12 @@ export default class MicrosoftTodoPlugin extends Plugin {
 							.setIcon(MICROSOFT_TODO_ICON)
 							.onClick(() => void this.addNoteAsTask(file))
 					);
+					menu.addItem((item) =>
+						item
+							.setTitle("Link a To Do task to this note")
+							.setIcon("link")
+							.onClick(() => this.linkTaskToNote(file))
+					);
 
 					const { recorded, tasks } = this.getNoteTasks(file);
 					if (recorded.length > 0 || tasks.length > 0) {
@@ -140,6 +149,12 @@ export default class MicrosoftTodoPlugin extends Plugin {
 			// menu, these also work in Reading view.
 			this.app.workspace.on("file-menu", (menu, file) => {
 				if (!(file instanceof TFile) || file.extension !== "md") return;
+				menu.addItem((item) =>
+					item
+						.setTitle("Link a To Do task to this note")
+						.setIcon("link")
+						.onClick(() => this.linkTaskToNote(file))
+				);
 				const { recorded, tasks } = this.getNoteTasks(file);
 				if (recorded.length === 0 && tasks.length === 0) return;
 				menu.addItem((item) =>
@@ -151,6 +166,7 @@ export default class MicrosoftTodoPlugin extends Plugin {
 			})
 		);
 		this.watchTaskProperty();
+		this.registerEditorSuggest(new TaskIdSuggest(this.app, this.taskService));
 		this.registerMarkdownCodeBlockProcessor("mstodo", (source, el, ctx) => {
 			ctx.addChild(
 				new QueryBlock(el, this.taskService, parseQuery(source), ctx.sourcePath, () =>
@@ -463,6 +479,17 @@ export default class MicrosoftTodoPlugin extends Plugin {
 		});
 
 		this.addCommand({
+			id: "link-task-to-note",
+			name: "Link a To Do task to this note",
+			checkCallback: (checking: boolean) => {
+				const file = this.app.workspace.getActiveFile();
+				if (!file || file.extension !== "md") return false;
+				if (!checking) this.linkTaskToNote(file);
+				return true;
+			},
+		});
+
+		this.addCommand({
 			id: "open-linked-task",
 			name: "Open linked task in Microsoft To Do",
 			checkCallback: (checking: boolean) => {
@@ -528,9 +555,14 @@ export default class MicrosoftTodoPlugin extends Plugin {
 		const scan = (): void => {
 			frame = null;
 			const rows = document.querySelectorAll<HTMLElement>(`.metadata-property[data-property-key="${NOTE_TASKS_KEY}"]`);
-			// The button needs tasks, which otherwise load only with the To Do view.
+			// Labels and the button need tasks, which otherwise load only with the To Do view.
 			if (rows.length > 0) this.taskService.ensureLoaded();
-			rows.forEach((row) => this.addPropertyButton(row));
+			rows.forEach((row) => {
+				// Label first: the button only shows for pills that name a real task.
+				this.labelTaskPills(row);
+				this.addPropertyButton(row);
+				this.attachPropertySuggest(row);
+			});
 		};
 		const schedule = (): void => {
 			if (frame === null) frame = requestAnimationFrame(scan);
@@ -541,11 +573,30 @@ export default class MicrosoftTodoPlugin extends Plugin {
 			observer.observe(document.body, { childList: true, subtree: true });
 			schedule();
 		});
-		// Re-check once tasks arrive: the button depends on them.
+		// Tasks load after the note renders; re-check the button and relabel the pills once they arrive.
 		this.register(this.taskService.subscribe(schedule));
 		this.register(() => {
 			observer.disconnect();
 			if (frame !== null) cancelAnimationFrame(frame);
+		});
+	}
+
+	/**
+	 * Display only: each pill shows "List › Title" instead of the task ID, which
+	 * stays in the frontmatter and in the pill's tooltip. A pill whose text is no
+	 * longer our label (Obsidian re-rendered it) is read as an ID again.
+	 */
+	private labelTaskPills(row: HTMLElement): void {
+		const allTasks = this.taskService.getState().allTasks;
+		row.querySelectorAll<HTMLElement>(".multi-select-pill-content").forEach((pill) => {
+			const text = pill.textContent?.trim() ?? "";
+			if (!text || text === pill.dataset.mstdLabel) return;
+
+			const label = linkedTaskLabel(allTasks, text);
+			pill.dataset.mstdLabel = label ?? "";
+			pill.toggleClass("mstd-pill-labelled", label !== null);
+			pill.setAttr("title", label ? `${label}\nTask ID: ${text}` : "Task not loaded (completed, deleted or still loading)");
+			if (label) pill.setText(label);
 		});
 	}
 
@@ -588,6 +639,30 @@ export default class MicrosoftTodoPlugin extends Plugin {
 		return view?.file ?? null;
 	}
 
+	private readonly suggestedInputs = new WeakSet<HTMLElement>();
+
+	/** Lists-then-tasks autocomplete on the row's value box, as in Source mode. */
+	private attachPropertySuggest(row: HTMLElement): void {
+		const input = row.querySelector<HTMLDivElement | HTMLInputElement>(
+			".metadata-property-value .multi-select-input, .metadata-property-value .metadata-input-longtext"
+		);
+		if (!input || this.suggestedInputs.has(input)) return;
+		this.suggestedInputs.add(input);
+
+		new PropertyTaskSuggest(
+			this.app,
+			input,
+			this.taskService,
+			() => this.noteContaining(row),
+			(file, taskId) => {
+				const task = this.taskService.getState().allTasks.find((candidate) => candidate.id === taskId);
+				void this.recordTaskInNote(file, taskId, true).then((saved) => {
+					if (saved && task) new Notice(`Linked "${task.title}" to ${file.basename}.`);
+				});
+			}
+		);
+	}
+
 	/** Task IDs the note records, and every loaded task connected to it either way round. */
 	private getNoteTasks(file: TFile): { recorded: string[]; tasks: TaskWithList[] } {
 		const recorded = readTaskIds(this.app.metadataCache.getFileCache(file)?.frontmatter?.[NOTE_TASKS_KEY]);
@@ -614,11 +689,48 @@ export default class MicrosoftTodoPlugin extends Plugin {
 	}
 
 	/**
-	 * Saves the task's ID in the note's frontmatter. Edits still in the editor are
-	 * saved first, so rewriting the file can't lose them.
+	 * Links an existing task to the note: pick a list, then one of its open tasks,
+	 * and its ID goes into the note's `mstodo` property. No ID is ever typed.
 	 */
-	private async recordTaskInNote(file: TFile, taskId: string): Promise<void> {
-		if (!this.settings.recordTaskIdInNote) return;
+	private linkTaskToNote(file: TFile): void {
+		const state = this.taskService.getState();
+		if (!this.auth.isSignedIn) {
+			new Notice("Connect your Microsoft account first (Microsoft To Do view or settings).");
+			return;
+		}
+		if (state.lists.length === 0) {
+			new Notice("Your To Do lists are still loading. Try again in a moment.");
+			void this.taskService.refresh();
+			return;
+		}
+
+		new ListPickerModal(this.app, linkableLists(state.lists, state.allTasks), ({ list }) => {
+			const { recorded } = this.getNoteTasks(file);
+			const tasks = linkableTasks(this.taskService.getState().allTasks, list.id, recorded);
+			if (tasks.length === 0) {
+				new Notice(`No open tasks in ${list.displayName} to link.`);
+				return;
+			}
+			new TaskPickerModal(
+				this.app,
+				tasks.map((task) => ({ id: task.id, title: task.title })),
+				(task) => {
+					void this.recordTaskInNote(file, task.id, true).then((saved) => {
+						if (saved) new Notice(`Linked "${task.title}" to ${file.basename}.`);
+					});
+				},
+				`Link which task from ${list.displayName}?`
+			).open();
+		}).open();
+	}
+
+	/**
+	 * Saves the task's ID in the note's frontmatter. Edits still in the editor are
+	 * saved first, so rewriting the file can't lose them. `always` ignores the
+	 * "Record task ID in the note" setting, for when linking is the whole point.
+	 */
+	private async recordTaskInNote(file: TFile, taskId: string, always = false): Promise<boolean> {
+		if (!always && !this.settings.recordTaskIdInNote) return false;
 		try {
 			const view = this.app.workspace
 				.getLeavesOfType("markdown")
@@ -628,8 +740,11 @@ export default class MicrosoftTodoPlugin extends Plugin {
 			await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) =>
 				addTaskId(frontmatter, taskId)
 			);
+			return true;
 		} catch (error) {
-			new Notice(`Task created, but its ID could not be saved in ${file.basename}: ${describeError(error)}`);
+			const what = always ? "The task" : "Task created, but its ID";
+			new Notice(`${what} could not be saved in ${file.basename}: ${describeError(error)}`);
+			return false;
 		}
 	}
 
