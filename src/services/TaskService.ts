@@ -261,6 +261,16 @@ export class TaskService {
 	 * Loads lists and tasks. Concurrent callers share one in-flight refresh so
 	 * that (say) opening the view while auto-refresh fires doesn't double-fetch.
 	 */
+	/**
+	 * Loads lists and tasks if nothing has loaded yet. For features outside the
+	 * To Do view (note properties, autocomplete), which otherwise only see data
+	 * once that view has been opened. A failed load is left for the view to retry.
+	 */
+	ensureLoaded(): void {
+		if (this.state.lastSyncAt !== null || this.inFlight || this.state.error !== null) return;
+		void this.refresh();
+	}
+
 	async refresh(options: RefreshOptions = {}): Promise<void> {
 		if (!this.auth.isConfigured) {
 			this.patch({ configured: false });

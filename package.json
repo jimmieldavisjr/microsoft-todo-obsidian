@@ -8,6 +8,7 @@
     "dev": "node esbuild.config.mjs",
     "build": "tsc --noEmit --skipLibCheck && node esbuild.config.mjs production",
     "typecheck": "tsc --noEmit --skipLibCheck",
+    "test": "node scripts/test.mjs",
     "install-to-vault": "node scripts/install-to-vault.mjs",
     "preview": "node scripts/preview.mjs",
     "preview:build": "node scripts/preview.mjs --build"

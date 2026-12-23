@@ -6,6 +6,7 @@ import {
 	Plugin,
 	TFile,
 	WorkspaceLeaf,
+	setIcon,
 } from "obsidian";
 
 import { MicrosoftAuth, type StoredAuthSession } from "./auth/MicrosoftAuth";
@@ -27,10 +28,17 @@ import {
 	VIEW_TYPES,
 } from "./views/MicrosoftTodoView";
 import type { ViewPlacement } from "./components/PluginContext";
-import { AddTaskModal } from "./views/AddTaskModal";
+import { AddTaskModal, type AddTaskValues } from "./views/AddTaskModal";
 import { describeError, toAppError } from "./errors";
-import { createTodoTaskMarkdownLink, showTaskCreatedNotice } from "./util/task-links";
+import { createTodoTaskMarkdownLink, linkTitleInSelection, showTaskCreatedNotice } from "./util/task-links";
+import { NOTE_TASKS_KEY, addTaskId, hasLoadedTask, linkableLists, linkableTasks, linkedTaskLabel, readTaskIds, tasksForNote } from "./util/note-tasks";
+import { ListPickerModal } from "./views/ListPickerModal";
+import { TaskIdSuggest } from "./views/TaskIdSuggest";
+import { PropertyTaskSuggest } from "./views/PropertyTaskSuggest";
+import { TaskPickerModal, type PickableTask } from "./views/TaskPickerModal";
 import { buildNoteLinkedResource, buildNoteReference, linkedNotePath } from "./util/note-reference";
+import { QueryBlock } from "./query/QueryBlock";
+import { parseQuery } from "./query/query";
 import type { ListAppearance } from "./util/appearance";
 import type { CreateTaskInput, ListSelection, TaskWithList } from "./types/microsoft-todo";
 
@@ -46,6 +54,16 @@ export interface ViewPreferences {
 	sortField: MicrosoftTodoSettings["sortField"];
 	sortDirection: MicrosoftTodoSettings["sortDirection"];
 	listAppearance: Record<string, ListAppearance>;
+}
+
+/** A request to show one task in the To Do view; the first panel to handle it consumes it. */
+export interface RevealRequest {
+	taskId: string;
+	/** Which view should show it: only the panel in this placement handles the request. */
+	placement: ViewPlacement;
+	id: number;
+	/** `Date.now()` when asked, so a request nobody handled can't fire much later. */
+	at: number;
 }
 
 /** Obsidian exposes its settings window without typing it in the public API. */
@@ -87,6 +105,75 @@ export default class MicrosoftTodoPlugin extends Plugin {
 		});
 
 		this.registerCommands();
+		this.registerEvent(
+			this.app.workspace.on("editor-menu", (menu, editor, info) => {
+				const file = info.file ?? null;
+				const selection = editor.getSelection();
+
+				if (selection.trim()) {
+					menu.addItem((item) =>
+						item
+							.setTitle("Add selected text as task")
+							.setIcon(MICROSOFT_TODO_ICON)
+							.onClick(() => void this.addSelectionAsTask(selection, editor, file))
+					);
+				}
+				if (file) {
+					menu.addItem((item) =>
+						item
+							.setTitle("Add current note as task")
+							.setIcon(MICROSOFT_TODO_ICON)
+							.onClick(() => void this.addNoteAsTask(file))
+					);
+					menu.addItem((item) =>
+						item
+							.setTitle("Link a To Do task to this note")
+							.setIcon("link")
+							.onClick(() => this.linkTaskToNote(file))
+					);
+
+					const { recorded, tasks } = this.getNoteTasks(file);
+					if (recorded.length > 0 || tasks.length > 0) {
+						menu.addItem((item) =>
+							item
+								.setTitle("Open linked task in Microsoft To Do")
+								.setIcon("external-link")
+								.onClick(() => this.openLinkedTask(file))
+						);
+					}
+				}
+			})
+		);
+		this.registerEvent(
+			// The tab's "more options" menu and the file explorer: unlike the editor
+			// menu, these also work in Reading view.
+			this.app.workspace.on("file-menu", (menu, file) => {
+				if (!(file instanceof TFile) || file.extension !== "md") return;
+				menu.addItem((item) =>
+					item
+						.setTitle("Link a To Do task to this note")
+						.setIcon("link")
+						.onClick(() => this.linkTaskToNote(file))
+				);
+				const { recorded, tasks } = this.getNoteTasks(file);
+				if (recorded.length === 0 && tasks.length === 0) return;
+				menu.addItem((item) =>
+					item
+						.setTitle("Open linked task in Microsoft To Do")
+						.setIcon("external-link")
+						.onClick(() => this.openLinkedTask(file))
+				);
+			})
+		);
+		this.watchTaskProperty();
+		this.registerEditorSuggest(new TaskIdSuggest(this.app, this.taskService));
+		this.registerMarkdownCodeBlockProcessor("mstodo", (source, el, ctx) => {
+			ctx.addChild(
+				new QueryBlock(el, this.taskService, parseQuery(source), ctx.sourcePath, () =>
+					readTaskIds(this.app.metadataCache.getCache(ctx.sourcePath)?.frontmatter?.[NOTE_TASKS_KEY])
+				)
+			);
+		});
 		this.addSettingTab(new MicrosoftTodoSettingTab(this.app, this));
 
 		this.registerEvent(
@@ -177,6 +264,48 @@ export default class MicrosoftTodoPlugin extends Plugin {
 	};
 
 	getPreferences = (): ViewPreferences => this.preferences;
+
+	/* ---------------------------------------------------------------------- */
+	/* Showing a task in the view                                              */
+	/* ---------------------------------------------------------------------- */
+
+	private revealRequest: RevealRequest | null = null;
+	private revealCounter = 0;
+	private readonly revealListeners = new Set<() => void>();
+
+	subscribeReveal = (listener: () => void): (() => void) => {
+		this.revealListeners.add(listener);
+		return () => this.revealListeners.delete(listener);
+	};
+
+	getRevealRequest = (): RevealRequest | null => this.revealRequest;
+
+	/** Called by the panel that handled a request, so a later mount doesn't repeat it. */
+	consumeReveal(requestId: number): void {
+		if (this.revealRequest?.id !== requestId) return;
+		this.revealRequest = null;
+		for (const listener of this.revealListeners) listener();
+	}
+
+	/**
+	 * Opens the To Do view and shows one task in it: its list selected and its
+	 * details open. The request waits in the plugin, so it works whether the view
+	 * was already open, is just being created, or is still on the sign-in card.
+	 *
+	 * An open view is reused (the default placement first, then the other), and the
+	 * request is addressed to that one placement so two open views don't both show it.
+	 */
+	async revealTask(taskId: string): Promise<void> {
+		const isOpen = (placement: ViewPlacement): boolean =>
+			this.app.workspace.getLeavesOfType(VIEW_TYPES[placement]).length > 0;
+		const preferred = this.defaultPlacement;
+		const other: ViewPlacement = preferred === "main" ? "sidebar" : "main";
+		const placement = isOpen(preferred) ? preferred : isOpen(other) ? other : preferred;
+
+		await this.activateView({ placement });
+		this.revealRequest = { taskId, placement, id: ++this.revealCounter, at: Date.now() };
+		for (const listener of this.revealListeners) listener();
+	}
 
 	/** Call after changing any appearance setting so open views re-render. */
 	notifyAppearanceChanged(): void {
@@ -350,6 +479,28 @@ export default class MicrosoftTodoPlugin extends Plugin {
 		});
 
 		this.addCommand({
+			id: "link-task-to-note",
+			name: "Link a To Do task to this note",
+			checkCallback: (checking: boolean) => {
+				const file = this.app.workspace.getActiveFile();
+				if (!file || file.extension !== "md") return false;
+				if (!checking) this.linkTaskToNote(file);
+				return true;
+			},
+		});
+
+		this.addCommand({
+			id: "open-linked-task",
+			name: "Open linked task in Microsoft To Do",
+			checkCallback: (checking: boolean) => {
+				const file = this.app.workspace.getActiveFile();
+				if (!file) return false;
+				if (!checking) this.openLinkedTask(file);
+				return true;
+			},
+		});
+
+		this.addCommand({
 			id: "refresh",
 			name: "Refresh",
 			callback: () => void this.refreshFromCommand(),
@@ -393,6 +544,210 @@ export default class MicrosoftTodoPlugin extends Plugin {
 	/* Obsidian -> To Do                                                      */
 	/* ---------------------------------------------------------------------- */
 
+	/**
+	 * Adds an "Open in To Do" button to the `mstodo` row of the Properties panel.
+	 * Obsidian has no API for decorating a property, so this watches for the row
+	 * appearing (Reading view, Live Preview, or after a re-render) and adds the
+	 * button once per row.
+	 */
+	private watchTaskProperty(): void {
+		let frame: number | null = null;
+		const scan = (): void => {
+			frame = null;
+			const rows = document.querySelectorAll<HTMLElement>(`.metadata-property[data-property-key="${NOTE_TASKS_KEY}"]`);
+			// Labels and the button need tasks, which otherwise load only with the To Do view.
+			if (rows.length > 0) this.taskService.ensureLoaded();
+			rows.forEach((row) => {
+				// Label first: the button only shows for pills that name a real task.
+				this.labelTaskPills(row);
+				this.addPropertyButton(row);
+				this.attachPropertySuggest(row);
+			});
+		};
+		const schedule = (): void => {
+			if (frame === null) frame = requestAnimationFrame(scan);
+		};
+
+		const observer = new MutationObserver(schedule);
+		this.app.workspace.onLayoutReady(() => {
+			observer.observe(document.body, { childList: true, subtree: true });
+			schedule();
+		});
+		// Tasks load after the note renders; re-check the button and relabel the pills once they arrive.
+		this.register(this.taskService.subscribe(schedule));
+		this.register(() => {
+			observer.disconnect();
+			if (frame !== null) cancelAnimationFrame(frame);
+		});
+	}
+
+	/**
+	 * Display only: each pill shows "List › Title" instead of the task ID, which
+	 * stays in the frontmatter and in the pill's tooltip. A pill whose text is no
+	 * longer our label (Obsidian re-rendered it) is read as an ID again.
+	 */
+	private labelTaskPills(row: HTMLElement): void {
+		const allTasks = this.taskService.getState().allTasks;
+		row.querySelectorAll<HTMLElement>(".multi-select-pill-content").forEach((pill) => {
+			const text = pill.textContent?.trim() ?? "";
+			if (!text || text === pill.dataset.mstdLabel) return;
+
+			const label = linkedTaskLabel(allTasks, text);
+			pill.dataset.mstdLabel = label ?? "";
+			pill.toggleClass("mstd-pill-labelled", label !== null);
+			pill.setAttr("title", label ? `${label}\nTask ID: ${text}` : "Task not loaded (completed, deleted or still loading)");
+			if (label) pill.setText(label);
+		});
+	}
+
+	private addPropertyButton(row: HTMLElement): void {
+		const holder = row.querySelector<HTMLElement>(".metadata-property-value");
+		if (!holder) return;
+
+		// Only when the property names a real task: empty or any other text has nothing to open.
+		const file = this.noteContaining(row);
+		const recorded = file ? readTaskIds(this.app.metadataCache.getFileCache(file)?.frontmatter?.[NOTE_TASKS_KEY]) : [];
+		const hasTask = hasLoadedTask(this.taskService.getState().allTasks, recorded);
+		const existing = holder.querySelector<HTMLElement>(".mstd-property-open");
+		if (existing) {
+			existing.toggle(hasTask);
+			return;
+		}
+		if (!hasTask) return;
+
+		const button = holder.createEl("button", {
+			cls: "mstd-property-open",
+			attr: { "aria-label": "Open linked task in Microsoft To Do" },
+		});
+		setIcon(button, MICROSOFT_TODO_ICON);
+		button.createSpan({ text: "Open in To Do" });
+		button.addEventListener("click", (event) => {
+			event.preventDefault();
+			event.stopPropagation();
+			// Resolved at click time: the pane may have shown another note since.
+			const file = this.noteContaining(button);
+			if (file) this.openLinkedTask(file);
+		});
+	}
+
+	/** The note whose view holds `el` (e.g. a Properties row). */
+	private noteContaining(el: HTMLElement): TFile | null {
+		const view = this.app.workspace
+			.getLeavesOfType("markdown")
+			.map((leaf) => leaf.view)
+			.find((candidate): candidate is MarkdownView => candidate instanceof MarkdownView && candidate.containerEl.contains(el));
+		return view?.file ?? null;
+	}
+
+	private readonly suggestedInputs = new WeakSet<HTMLElement>();
+
+	/** Lists-then-tasks autocomplete on the row's value box, as in Source mode. */
+	private attachPropertySuggest(row: HTMLElement): void {
+		const input = row.querySelector<HTMLDivElement | HTMLInputElement>(
+			".metadata-property-value .multi-select-input, .metadata-property-value .metadata-input-longtext"
+		);
+		if (!input || this.suggestedInputs.has(input)) return;
+		this.suggestedInputs.add(input);
+
+		new PropertyTaskSuggest(
+			this.app,
+			input,
+			this.taskService,
+			() => this.noteContaining(row),
+			(file, taskId) => {
+				const task = this.taskService.getState().allTasks.find((candidate) => candidate.id === taskId);
+				void this.recordTaskInNote(file, taskId, true).then((saved) => {
+					if (saved && task) new Notice(`Linked "${task.title}" to ${file.basename}.`);
+				});
+			}
+		);
+	}
+
+	/** Task IDs the note records, and every loaded task connected to it either way round. */
+	private getNoteTasks(file: TFile): { recorded: string[]; tasks: TaskWithList[] } {
+		const recorded = readTaskIds(this.app.metadataCache.getFileCache(file)?.frontmatter?.[NOTE_TASKS_KEY]);
+		return { recorded, tasks: tasksForNote(this.taskService.getState().allTasks, file.path, recorded) };
+	}
+
+	/** Opens the note's task in Microsoft To Do, asking which when there are several. */
+	private openLinkedTask(file: TFile): void {
+		const { recorded, tasks } = this.getNoteTasks(file);
+		const candidates: PickableTask[] = tasks.map((task) => ({ id: task.id, title: task.title, listName: task.listName }));
+		// An ID the note records for a task that isn't loaded (e.g. already completed) still opens.
+		for (const id of recorded) {
+			if (!candidates.some((task) => task.id === id)) candidates.push({ id, title: "Task not loaded" });
+		}
+
+		if (candidates.length === 0) {
+			new Notice('No Microsoft To Do task is linked to this note yet. Use "Add current note as task" first.');
+			return;
+		}
+
+		const open = (task: PickableTask): void => void this.revealTask(task.id);
+		if (candidates.length === 1) open(candidates[0]);
+		else new TaskPickerModal(this.app, candidates, open).open();
+	}
+
+	/**
+	 * Links an existing task to the note: pick a list, then one of its open tasks,
+	 * and its ID goes into the note's `mstodo` property. No ID is ever typed.
+	 */
+	private linkTaskToNote(file: TFile): void {
+		const state = this.taskService.getState();
+		if (!this.auth.isSignedIn) {
+			new Notice("Connect your Microsoft account first (Microsoft To Do view or settings).");
+			return;
+		}
+		if (state.lists.length === 0) {
+			new Notice("Your To Do lists are still loading. Try again in a moment.");
+			void this.taskService.refresh();
+			return;
+		}
+
+		new ListPickerModal(this.app, linkableLists(state.lists, state.allTasks), ({ list }) => {
+			const { recorded } = this.getNoteTasks(file);
+			const tasks = linkableTasks(this.taskService.getState().allTasks, list.id, recorded);
+			if (tasks.length === 0) {
+				new Notice(`No open tasks in ${list.displayName} to link.`);
+				return;
+			}
+			new TaskPickerModal(
+				this.app,
+				tasks.map((task) => ({ id: task.id, title: task.title })),
+				(task) => {
+					void this.recordTaskInNote(file, task.id, true).then((saved) => {
+						if (saved) new Notice(`Linked "${task.title}" to ${file.basename}.`);
+					});
+				},
+				`Link which task from ${list.displayName}?`
+			).open();
+		}).open();
+	}
+
+	/**
+	 * Saves the task's ID in the note's frontmatter. Edits still in the editor are
+	 * saved first, so rewriting the file can't lose them. `always` ignores the
+	 * "Record task ID in the note" setting, for when linking is the whole point.
+	 */
+	private async recordTaskInNote(file: TFile, taskId: string, always = false): Promise<boolean> {
+		if (!always && !this.settings.recordTaskIdInNote) return false;
+		try {
+			const view = this.app.workspace
+				.getLeavesOfType("markdown")
+				.map((leaf) => leaf.view)
+				.find((candidate) => candidate instanceof MarkdownView && candidate.file?.path === file.path);
+			if (view instanceof MarkdownView) await view.save();
+			await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) =>
+				addTaskId(frontmatter, taskId)
+			);
+			return true;
+		} catch (error) {
+			const what = always ? "The task" : "Task created, but its ID";
+			new Notice(`${what} could not be saved in ${file.basename}: ${describeError(error)}`);
+			return false;
+		}
+	}
+
 	private async addSelectionAsTask(selection: string, editor: Editor, file: TFile | null): Promise<void> {
 		const lines = selection.split("\n");
 		const firstContentLine = lines.findIndex((line) => line.trim().length > 0);
@@ -410,22 +765,63 @@ export default class MicrosoftTodoPlugin extends Plugin {
 			.join("\n")
 			.trim();
 
-		await this.createTaskFromObsidian({
-			title,
-			notes: remainder,
-			file,
-			preferredListId: this.settings.selectedTextListId,
-			selectedText: { editor, value: selection, title: title.slice(0, MAX_TITLE_LENGTH) },
-		});
+		// The link written into the note keeps the text as it was, even if the task's
+		// own title is edited in the dialog.
+		const create = (values?: AddTaskValues): Promise<void> =>
+			this.createTaskFromObsidian({
+				title: values?.title ?? title,
+				notes: values?.notes ?? remainder,
+				file,
+				preferredListId: this.settings.selectedTextListId,
+				listId: values?.listId,
+				dueDate: values?.dueDate,
+				selectedText: { editor, value: selection, title: title.slice(0, MAX_TITLE_LENGTH) },
+			});
+
+		await this.confirmThenCreate(
+			{ heading: "Add selected text as task", title, notes: remainder, preferredListId: this.settings.selectedTextListId },
+			create
+		);
 	}
 
 	private async addNoteAsTask(file: TFile): Promise<void> {
-		await this.createTaskFromObsidian({
-			title: file.basename,
-			notes: "",
-			file,
-			preferredListId: this.settings.currentNoteListId,
-		});
+		const create = (values?: AddTaskValues): Promise<void> =>
+			this.createTaskFromObsidian({
+				title: values?.title ?? file.basename,
+				notes: values?.notes ?? "",
+				file,
+				preferredListId: this.settings.currentNoteListId,
+				listId: values?.listId,
+				dueDate: values?.dueDate,
+			});
+
+		await this.confirmThenCreate(
+			{ heading: "Add current note as task", title: file.basename, notes: "", preferredListId: this.settings.currentNoteListId },
+			create
+		);
+	}
+
+	/**
+	 * Opens the editable dialog pre-filled with the defaults, or - with "Confirm
+	 * before adding" off - creates the task straight away with those defaults.
+	 */
+	private async confirmThenCreate(
+		defaults: { heading: string; title: string; notes: string; preferredListId: string },
+		create: (values?: AddTaskValues) => Promise<void>
+	): Promise<void> {
+		if (!this.settings.confirmBeforeAdding) {
+			await create();
+			return;
+		}
+		if (!(await this.ensureReady())) return;
+
+		new AddTaskModal(this.app, this.taskService, {
+			heading: defaults.heading,
+			title: defaults.title,
+			notes: defaults.notes,
+			listId: this.taskService.resolveTargetListId(defaults.preferredListId || undefined) ?? undefined,
+			onSubmit: create,
+		}).open();
 	}
 
 	private async createTaskFromObsidian(options: {
@@ -433,11 +829,14 @@ export default class MicrosoftTodoPlugin extends Plugin {
 		notes: string;
 		file: TFile | null;
 		preferredListId: string;
+		/** A list chosen in the dialog; beats `preferredListId`. */
+		listId?: string;
+		dueDate?: Date | null;
 		selectedText?: { editor: Editor; value: string; title: string };
 	}): Promise<void> {
 		if (!(await this.ensureReady())) return;
 
-		const listId = this.taskService.resolveTargetListId(options.preferredListId || undefined);
+		const listId = this.taskService.resolveTargetListId(options.listId ?? (options.preferredListId || undefined));
 		if (!listId) {
 			new Notice("No Microsoft To Do list is available to add this task to.");
 			return;
@@ -452,6 +851,7 @@ export default class MicrosoftTodoPlugin extends Plugin {
 		const input: CreateTaskInput = {
 			title: options.title.slice(0, MAX_TITLE_LENGTH),
 			body: bodyParts.length > 0 ? bodyParts.join("\n\n") : undefined,
+			...(options.dueDate ? { dueDate: options.dueDate } : {}),
 		};
 
 		try {
@@ -477,6 +877,8 @@ export default class MicrosoftTodoPlugin extends Plugin {
 					task.id
 				);
 			}
+			// Last, so the editor's own edits above are already in the file.
+			if (options.file) await this.recordTaskInNote(options.file, task.id);
 		} catch (error) {
 			new Notice(describeError(error));
 		}
@@ -488,20 +890,13 @@ export default class MicrosoftTodoPlugin extends Plugin {
 			return;
 		}
 
-		const lines = selectedText.split("\n");
-		const firstContentLine = lines.findIndex((line) => line.trim().length > 0);
-		const rawTitleLine = firstContentLine === -1 ? "" : lines[firstContentLine];
-		const titleStart = rawTitleLine.lastIndexOf(title);
-		if (firstContentLine === -1 || titleStart === -1) {
+		const linked = linkTitleInSelection(selectedText, title, taskId);
+		if (linked === null) {
 			new Notice("Task created, but the selected text could not be linked.");
 			return;
 		}
 
-		lines[firstContentLine] =
-			rawTitleLine.slice(0, titleStart) +
-			createTodoTaskMarkdownLink(title, taskId) +
-			rawTitleLine.slice(titleStart + title.length);
-		editor.replaceSelection(lines.join("\n"));
+		editor.replaceSelection(linked);
 	}
 
 	/**
@@ -549,6 +944,7 @@ export default class MicrosoftTodoPlugin extends Plugin {
 		}
 
 		new Notice(`Added a link to "${truncate(task.title, 60)}" in ${file.basename}.`);
+		await this.recordTaskInNote(file, task.id);
 		return file;
 	}
 

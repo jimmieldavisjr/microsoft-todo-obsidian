@@ -10,20 +10,47 @@ import type { CreateTaskInput, TodoTaskList } from "../types/microsoft-todo";
  * input to type into (and by "Add selected text/current note" when they need to
  * confirm the target list).
  */
+/** What the dialog hands back when a caller wants to create the task itself. */
+export interface AddTaskValues {
+	title: string;
+	listId: string;
+	dueDate: Date | null;
+	notes: string;
+}
+
+export interface AddTaskModalOptions {
+	heading?: string;
+	title?: string;
+	notes?: string;
+	/** Preselected list; falls back to the service default. */
+	listId?: string;
+	/**
+	 * When set, the dialog only collects values and passes them here - the caller
+	 * creates the task. Otherwise the dialog creates it in the chosen list.
+	 */
+	onSubmit?: (values: AddTaskValues) => Promise<void>;
+}
+
 export class AddTaskModal extends Modal {
-	private taskTitle = "";
+	private taskTitle: string;
 	private listId: string;
 	private dueDateValue = "";
-	private notes = "";
+	private notes: string;
 	private submitting = false;
 
-	constructor(app: App, private readonly service: TaskService) {
+	constructor(
+		app: App,
+		private readonly service: TaskService,
+		private readonly options: AddTaskModalOptions = {}
+	) {
 		super(app);
-		this.listId = this.service.resolveTargetListId() ?? "";
+		this.taskTitle = options.title ?? "";
+		this.notes = options.notes ?? "";
+		this.listId = options.listId ?? this.service.resolveTargetListId() ?? "";
 	}
 
 	onOpen(): void {
-		this.titleEl.setText("Add task to Microsoft To Do");
+		this.titleEl.setText(this.options.heading ?? "Add task to Microsoft To Do");
 		const { contentEl } = this;
 		contentEl.empty();
 
@@ -42,7 +69,7 @@ export class AddTaskModal extends Modal {
 
 		new Setting(contentEl).setName("Task").addText((text) => {
 			titleInput = text.inputEl;
-			text.setPlaceholder("What needs doing?").onChange((value) => {
+			text.setPlaceholder("What needs doing?").setValue(this.taskTitle).onChange((value) => {
 				this.taskTitle = value;
 			});
 			text.inputEl.addClass("mstd-modal-input");
@@ -112,10 +139,24 @@ export class AddTaskModal extends Modal {
 		}
 
 		this.submitting = true;
+		const dueDate = this.dueDateValue ? parseDateInput(this.dueDateValue) : null;
+
+		if (this.options.onSubmit) {
+			try {
+				await this.options.onSubmit({ title, listId: this.listId, dueDate, notes: this.notes.trim() });
+				this.close();
+			} catch (error) {
+				new Notice(describeError(error));
+			} finally {
+				this.submitting = false;
+			}
+			return;
+		}
+
 		const input: CreateTaskInput = {
 			title,
 			body: this.notes.trim() || undefined,
-			dueDate: this.dueDateValue ? parseDateInput(this.dueDateValue) : null,
+			dueDate,
 		};
 
 		try {

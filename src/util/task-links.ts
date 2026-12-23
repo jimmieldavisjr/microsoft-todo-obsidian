@@ -33,3 +33,23 @@ export function showTaskCreatedNotice(message: string, taskId: string): void {
 
 	new Notice(fragment);
 }
+
+/**
+ * Replaces the first non-blank line's `title` text inside `selectedText` with a
+ * Markdown link to the task, keeping any bullet or checkbox prefix and suffix.
+ * `title` is the text as it appears in the note - which can differ from the
+ * task's own title when the user edited it before creating the task.
+ * Returns `null` when `title` can't be found on that line.
+ */
+export function linkTitleInSelection(selectedText: string, title: string, taskId: string): string | null {
+	const lines = selectedText.split("\n");
+	const index = lines.findIndex((line) => line.trim().length > 0);
+	if (index === -1) return null;
+
+	const line = lines[index];
+	const start = line.lastIndexOf(title);
+	if (start === -1) return null;
+
+	lines[index] = line.slice(0, start) + createTodoTaskMarkdownLink(title, taskId) + line.slice(start + title.length);
+	return lines.join("\n");
+}

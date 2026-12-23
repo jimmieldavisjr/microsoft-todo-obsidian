@@ -2116,3 +2116,134 @@
 	border-color: var(--mstd-tint);
 	background-color: var(--background-modifier-hover);
 }
+
+/* ------------------------------------------------------- mstodo code block */
+
+.mstd-query {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	padding: var(--size-4-2) var(--size-4-3);
+	margin: var(--size-4-2) 0;
+}
+
+.mstd-query .mstd-q-title {
+	font-weight: var(--font-semibold);
+	margin-bottom: var(--size-4-1);
+}
+
+.mstd-query .mstd-q-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	max-height: var(--mstd-query-max-height, 24rem);
+	overflow-y: auto;
+	scrollbar-gutter: stable;
+}
+
+.mstd-query .mstd-q-row {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--size-4-2);
+	padding: var(--size-2-2) 0;
+	border-bottom: 1px solid var(--background-modifier-border-hover);
+}
+
+.mstd-query .mstd-q-row:last-child {
+	border-bottom: none;
+}
+
+.mstd-query .mstd-q-check {
+	margin-top: 0.3em;
+	flex: none;
+}
+
+.mstd-query .mstd-q-body {
+	min-width: 0;
+}
+
+.mstd-query .mstd-q-task-title {
+	color: var(--text-normal);
+	text-decoration: none;
+}
+
+.mstd-query .mstd-q-task-title:hover {
+	color: var(--text-accent);
+}
+
+.mstd-query .mstd-q-row.is-done .mstd-q-task-title {
+	color: var(--text-faint);
+	text-decoration: line-through;
+}
+
+.mstd-query .mstd-q-meta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-2);
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.mstd-query .mstd-q-due.is-overdue {
+	color: var(--text-error);
+}
+
+.mstd-query .mstd-q-important {
+	color: var(--color-yellow);
+}
+
+.mstd-query .mstd-q-tag {
+	background: var(--background-modifier-hover);
+	border-radius: var(--radius-s);
+	padding: 0 var(--size-2-2);
+}
+
+.mstd-query .mstd-q-empty,
+.mstd-query .mstd-q-count {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.mstd-query .mstd-q-count {
+	margin-top: var(--size-4-1);
+}
+
+.mstd-query .mstd-q-error {
+	color: var(--text-error);
+}
+
+/* ------------------------------------------- mstodo property (frontmatter) */
+
+/* Task IDs are long and meaningless to read; keep each pill short. */
+.metadata-property[data-property-key="mstodo"] .multi-select-pill-content {
+	max-width: 10ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* Once named ("List › Title"), give the pill room to be read. */
+.metadata-property[data-property-key="mstodo"] .multi-select-pill-content.mstd-pill-labelled {
+	max-width: 32ch;
+}
+
+.metadata-property[data-property-key="mstodo"] .mstd-property-open {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--size-2-2);
+	margin-left: var(--size-4-2);
+	padding: var(--size-2-1) var(--size-4-2);
+	font-size: var(--font-ui-smaller);
+	cursor: pointer;
+}
+
+.metadata-property[data-property-key="mstodo"] .mstd-property-open svg {
+	width: var(--icon-xs);
+	height: var(--icon-xs);
+}
+
+/* ------------------------------------- mstodo autocomplete (source mode) */
+
+.suggestion-item .mstd-suggest-note {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
