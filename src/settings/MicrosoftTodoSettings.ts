@@ -42,6 +42,10 @@ export interface MicrosoftTodoSettings {
 	addNoteLink: boolean;
 	noteLinkStyle: NoteLinkStyle;
 	formatSelectedTextAsLink: boolean;
+	/** Show an editable dialog (title, list, due date, notes) before creating a task from a note. */
+	confirmBeforeAdding: boolean;
+	/** Write the task's ID into the note's `mstodo` property so the note can find its tasks. */
+	recordTaskIdInNote: boolean;
 	selectedTextListId: string;
 	currentNoteListId: string;
 }
@@ -98,6 +102,8 @@ export const DEFAULT_SETTINGS: MicrosoftTodoSettings = {
 	addNoteLink: true,
 	noteLinkStyle: "uri",
 	formatSelectedTextAsLink: false,
+	confirmBeforeAdding: true,
+	recordTaskIdInNote: true,
 	selectedTextListId: "",
 	currentNoteListId: "",
 };
@@ -407,6 +413,30 @@ export class MicrosoftTodoSettingTab extends PluginSettingTab {
 				await this.plugin.saveSettings();
 			},
 		});
+
+		new Setting(containerEl)
+			.setName("Record task ID in the note")
+			.setDesc(
+				"Adds the task's ID to the note's 'mstodo' property (frontmatter) when a task is made from it, so the note can open its task and survives renames."
+			)
+			.addToggle((toggle) =>
+				toggle.setValue(this.plugin.settings.recordTaskIdInNote).onChange(async (value) => {
+					this.plugin.settings.recordTaskIdInNote = value;
+					await this.plugin.saveSettings();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("Confirm before adding")
+			.setDesc(
+				"Show a dialog to edit the task's title, list, due date and notes before adding selected text or the current note. Turn off to add immediately with the defaults."
+			)
+			.addToggle((toggle) =>
+				toggle.setValue(this.plugin.settings.confirmBeforeAdding).onChange(async (value) => {
+					this.plugin.settings.confirmBeforeAdding = value;
+					await this.plugin.saveSettings();
+				})
+			);
 
 		new Setting(containerEl)
 			.setName("Format selected text as a task link")

@@ -43,9 +43,12 @@ export class TodoApi {
 	/* Lists                                                                  */
 	/* ---------------------------------------------------------------------- */
 
-	/** All task lists the signed-in user can see, in To Do's own order. */
+	/**
+	 * All task lists the signed-in user can see, in To Do's own order.
+	 * Uses `/delta`: plain `/me/todo/lists` silently omits lists (Graph bug, #7).
+	 */
 	async getLists(): Promise<TodoTaskList[]> {
-		return this.client.getAll<TodoTaskList>("/me/todo/lists", { $top: PAGE_SIZE });
+		return this.client.getAll<TodoTaskList>("/me/todo/lists/delta");
 	}
 
 	async createList(displayName: string): Promise<TodoTaskList> {

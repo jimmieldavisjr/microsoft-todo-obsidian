@@ -3,7 +3,7 @@
 import { Notice, TFile } from "./obsidian-shim";
 import type { App, TFile as VaultFile } from "obsidian";
 import type MicrosoftTodoPlugin from "../../src/main";
-import type { ViewPreferences } from "../../src/main";
+import type { RevealRequest, ViewPreferences } from "../../src/main";
 import type { AccountInfo, MicrosoftAuth } from "../../src/auth/MicrosoftAuth";
 import type { GraphClient } from "../../src/graph/GraphClient";
 import { TodoApi } from "../../src/graph/TodoApi";
@@ -200,6 +200,11 @@ const previewPlugin = {
 	async activateView(options: { placement?: ViewPlacement } = {}) {
 		revealView(options.placement ?? previewPlugin.defaultPlacement);
 	},
+
+	// Revealing a task is driven from notes (property button, commands), which the preview has none of.
+	subscribeReveal: (_listener: () => void) => () => {},
+	getRevealRequest: (): RevealRequest | null => null,
+	consumeReveal(_requestId: number) {},
 
 	openSettings() {
 		new Notice("In Obsidian, this opens Settings → Microsoft To Do.");
